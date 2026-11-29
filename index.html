@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quét chữ từ ảnh</title>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --text:#1d2430; --muted:#6b7280; --accent:#2563eb; --border:#d6dae1; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171c; --card:#1d2128; --text:#e8eaee; --muted:#9aa3b2; --accent:#5b8def; --border:#363c47; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, "Segoe UI", Arial, sans-serif; background:var(--bg); color:var(--text); }
+  .wrap { max-width:1300px; margin:0 auto; padding:20px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.sub { margin:0 0 16px; color:var(--muted); font-size:14px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:12px; margin-bottom:14px; }
+  .top { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  #drop { border:2px dashed var(--border); border-radius:10px; width:200px; height:84px; display:flex; align-items:center;
+    justify-content:center; text-align:center; color:var(--muted); cursor:pointer; padding:6px; font-size:12px; overflow:hidden; }
+  #drop:focus { outline:none; border-color:var(--accent); background:rgba(37,99,235,.06); }
+  #drop.over { border-color:var(--accent); }
+  #drop img { max-width:100%; max-height:100%; border-radius:4px; }
+  .ctrl { display:flex; flex-direction:column; gap:6px; flex:1; min-width:240px; }
+  #out { min-height:68vh; border:1px solid var(--border); border-radius:10px; padding:28px 36px;
+    background:#fff; color:#000; font:14pt/1.4 "Times New Roman", Times, serif; overflow:auto; }
+  #out:focus { outline:2px solid var(--accent); }
+  #out p { margin:0 0 4px; }
+  #out table { width:100%; border-collapse:collapse; table-layout:fixed; }
+  #out td { vertical-align:top; padding:0; }
+  .tb { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; }
+  .tb button { padding:6px 12px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:10px; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:9px 16px; font-size:14px; cursor:pointer; }
+  button.sec { background:transparent; color:var(--text); border:1px solid var(--border); }
+  button:disabled { opacity:.5; cursor:default; }
+  select { padding:8px; border-radius:8px; border:1px solid var(--border); background:var(--card); color:var(--text); }
+  progress { width:100%; height:8px; margin-top:10px; }
+  #status { font-size:13px; color:var(--muted); margin-top:6px; min-height:18px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Quét chữ từ ảnh (giữ định dạng)</h1>
+  <p class="sub">Chụp màn hình (Win+Shift+S) rồi nhấn Ctrl+V ngay tại trang này. Kết quả giữ bố cục: căn giữa, căn phải, chữ lớn in đậm, cách đoạn.</p>
+  <div class="card top">
+    <div id="drop" tabindex="0"><span><b>Bấm vào đây, nhấn Ctrl+V</b><br>dán ảnh</span></div>
+    <input type="file" id="file" accept="image/*" hidden>
+    <div class="ctrl">
+      <div class="row" style="margin:0">
+        <button id="paste">Dán ảnh từ clipboard</button>
+        <button id="pick" class="sec">Chọn file</button>
+        <button id="go" disabled>Quét lại</button>
+        <button id="clear" class="sec">Xóa</button>
+        <select id="lang">
+          <option value="vie+eng">Tiếng Việt + Anh</option>
+          <option value="vie">Tiếng Việt</option>
+          <option value="eng">Tiếng Anh</option>
+        </select>
+      </div>
+      <progress id="bar" value="0" max="1" hidden style="margin:0"></progress>
+      <div id="status" style="margin:0"></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="tb">
+      <button class="sec" data-cmd="bold"><b>B</b></button>
+      <button class="sec" data-cmd="italic"><i>I</i></button>
+      <button class="sec" data-cmd="underline"><u>U</u></button>
+      <button class="sec" data-cmd="justifyLeft">Trái</button>
+      <button class="sec" data-cmd="justifyCenter">Giữa</button>
+      <button class="sec" data-cmd="justifyRight">Phải</button>
+      <span style="flex:1"></span>
+      <button id="copy">Sao chép (giữ định dạng)</button>
+      <button id="copytxt" class="sec">Chỉ chữ</button>
+      <button id="copyimg" class="sec">Ảnh gốc</button>
+    </div>
+    <div id="out" contenteditable="true" spellcheck="false"></div>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const drop = $('drop'), fileIn = $('file'), go = $('go'), out = $('out'), bar = $('bar'), status = $('status');
+const HINT = '<span><b>Bấm vào đây, nhấn Ctrl+V</b><br>dán ảnh</span>';
+let imgSrc = null, imgBlob = null, busy = false;
+
+function setImage(blob) {
+  if (!blob || !blob.type.startsWith('image/')) return;
+  if (imgSrc) URL.revokeObjectURL(imgSrc);
+  imgBlob = blob; imgSrc = URL.createObjectURL(blob);
+  drop.innerHTML = '<img alt="Ảnh đã chọn" src="' + imgSrc + '">';
+  go.disabled = false;
+  runOCR();
+}
+drop.addEventListener('click', () => drop.focus());
+$('pick').addEventListener('click', () => fileIn.click());
+fileIn.addEventListener('change', e => setImage(e.target.files[0]));
+$('paste').addEventListener('click', async () => {
+  try {
+    for (const item of await navigator.clipboard.read()) {
+      const t = item.types.find(x => x.startsWith('image/'));
+      if (t) { setImage(await item.getType(t)); return; }
+    }
+    status.textContent = 'Clipboard chưa có ảnh. Hãy chụp màn hình (Win+Shift+S) trước.';
+  } catch (e) { status.textContent = 'Trình duyệt chặn đọc clipboard. Hãy bấm vào khung rồi nhấn Ctrl+V.'; }
+});
+window.addEventListener('load', () => drop.focus());
+['dragover','dragenter'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => setImage(e.dataTransfer.files[0]));
+document.addEventListener('paste', e => {
+  if (out.contains(e.target)) return;
+  for (const it of e.clipboardData.items) if (it.type.startsWith('image/')) { setImage(it.getAsFile()); break; }
+});
+
+const esc = t => t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const median = a => { const b=[...a].sort((x,y)=>x-y); return b.length ? b[Math.floor(b.length/2)] : 0; };
+const PAGE_CM = 16;
+
+function loadImg(src) { return new Promise(r => { const i = new Image(); i.onload = () => r(i); i.src = src; }); }
+
+// Tạo canvas phóng to (OCR chính xác hơn) + ma trận điểm đen để đo đậm / gạch chân
+function makeCanvas(img) {
+  const sc = Math.min(3, Math.max(1, 1800 / img.naturalWidth));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * sc); c.height = Math.round(img.naturalHeight * sc);
+  const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, c.width, c.height);
+  return c;
+}
+function inkMap(c) {
+  const w = c.width, h = c.height, d = c.getContext('2d').getImageData(0, 0, w, h).data;
+  const g = new Uint8Array(w * h); let sum = 0;
+  for (let i = 0; i < w * h; i++) { g[i] = (d[i*4]*0.3 + d[i*4+1]*0.59 + d[i*4+2]*0.11) | 0; sum += g[i]; }
+  const inv = sum / (w * h) < 110;
+  // ngưỡng Otsu
+  const hist = new Array(256).fill(0); for (let i = 0; i < g.length; i++) hist[inv ? 255 - g[i] : g[i]]++;
+  let tot = g.length, sumAll = 0; for (let i = 0; i < 256; i++) sumAll += i * hist[i];
+  let wB = 0, sB = 0, best = 0, th = 128;
+  for (let t = 0; t < 256; t++) { wB += hist[t]; if (!wB) continue; const wF = tot - wB; if (!wF) break;
+    sB += t * hist[t]; const mB = sB / wB, mF = (sumAll - sB) / wF, v = wB * wF * (mB - mF) ** 2; if (v > best) { best = v; th = t; } }
+  const ink = new Uint8Array(w * h);
+  for (let i = 0; i < g.length; i++) ink[i] = (inv ? 255 - g[i] : g[i]) < th ? 1 : 0;
+  return { ink, w, h };
+}
+function wordStats(m, bb) {
+  const x0 = Math.max(0, bb.x0), x1 = Math.min(m.w - 1, bb.x1), y0 = Math.max(0, bb.y0), y1 = Math.min(m.h - 1, bb.y1);
+  const ww = x1 - x0 + 1, hh = y1 - y0 + 1; if (ww < 2 || hh < 2) return { dens: 0, ul: false };
+  let dark = 0;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) dark += m.ink[y * m.w + x];
+  // gạch chân: một hàng điểm đen liền gần đáy từ trái sang phải từ
+  let ul = false;
+  const lo = Math.max(y0, Math.round(y1 - hh * 0.3)), hi = Math.min(m.h - 1, Math.round(y1 + hh * 0.3));
+  for (let y = lo; y <= hi && !ul; y++) {
+    let c = 0; for (let x = x0; x <= x1; x++) c += m.ink[y * m.w + x];
+    if (c >= ww * 0.88 && ww > 12) ul = true;
+  }
+  return { dens: dark / (ww * hh), ul, upper: false };
+}
+
+function lineHTML(l, m, ref) {
+  const words = (l.words || []).filter(w => w.text && w.text.trim());
+  if (!words.length) return esc(l.text.trim());
+  const st = words.map(w => { const s = wordStats(m, w.bbox); s.t = w.text; s.up = !/[a-zà-ỹ]/.test(w.text) && /[A-ZÀ-Ỹ]/.test(w.text); return s; });
+  st.forEach(s => { const r = s.up ? ref.up : ref.mix; s.b = r > 0 && s.t.length >= 2 && s.dens > r * 1.22; });
+  // gạch chân thường kéo dài vài từ liên tiếp: giữ nguyên theo từng từ rồi gộp
+  let html = '', i = 0;
+  while (i < st.length) {
+    let j = i; while (j + 1 < st.length && st[j+1].b === st[i].b && st[j+1].ul === st[i].ul) j++;
+    let seg = esc(st.slice(i, j + 1).map(x => x.t).join(' '));
+    if (st[i].b) seg = '<b>' + seg + '</b>';
+    if (st[i].ul) seg = '<u>' + seg + '</u>';
+    html += (html ? ' ' : '') + seg; i = j + 1;
+  }
+  return html;
+}
+
+function buildHTML(data, m) {
+  let blocks = (data.blocks || []).filter(b => b.bbox && (b.paragraphs || []).length);
+  let items;
+  if (blocks.length) {
+    items = blocks.map(b => ({ bbox: b.bbox, lines: b.paragraphs.flatMap(p => p.lines || []).filter(l => l.text && l.text.trim()) }));
+  } else {
+    items = (data.lines || []).map(l => ({ bbox: l.bbox, lines: [l] }));
+  }
+  items = items.filter(b => b.lines.length);
+  if (!items.length) return '';
+  // chuẩn đo độ đậm tham chiếu (trung vị theo loại chữ)
+  const up = [], mix = [], hs = [];
+  items.forEach(b => b.lines.forEach(l => { hs.push(l.bbox.y1 - l.bbox.y0);
+    (l.words || []).forEach(w => { if (w.text.length < 2) return; const s = wordStats(m, w.bbox);
+      (/[a-zà-ỹ]/.test(w.text) ? mix : up).push(s.dens); }); }));
+  const ref = { up: up.length >= 3 ? median(up) : 0, mix: mix.length >= 3 ? median(mix) : 0 };
+  if (!ref.up && ref.mix) ref.up = ref.mix * 1.1;
+  if (!ref.mix && ref.up) ref.mix = ref.up / 1.1;
+  const mh = median(hs) || 20;
+  const minL = Math.min(...items.map(b => b.bbox.x0)), maxR = Math.max(...items.map(b => b.bbox.x1));
+  const span = Math.max(maxR - minL, 1), cm = v => (v / span * PAGE_CM).toFixed(2) + 'cm';
+
+  // gom các khối nằm cùng hàng ngang thành "dải"
+  items.sort((a, b) => a.bbox.y0 - b.bbox.y0);
+  const bands = [];
+  items.forEach(b => {
+    const cur = bands[bands.length - 1];
+    if (cur) { const ov = Math.min(cur.y1, b.bbox.y1) - Math.max(cur.y0, b.bbox.y0), mn = Math.min(cur.y1 - cur.y0, b.bbox.y1 - b.bbox.y0);
+      if (ov > mn * 0.4) { cur.blocks.push(b); cur.y0 = Math.min(cur.y0, b.bbox.y0); cur.y1 = Math.max(cur.y1, b.bbox.y1); return; } }
+    bands.push({ blocks: [b], y0: b.bbox.y0, y1: b.bbox.y1 });
+  });
+
+  const blockHTML = (b, fitBox) => {
+    const bb = b.bbox, bw = Math.max(bb.x1 - bb.x0, 1), bc = (bb.x0 + bb.x1) / 2;
+    let prev = null, out = '';
+    const single = b.lines.length === 1;
+    const symm = Math.abs((bb.x0 - minL) - (maxR - bb.x1)) < span * 0.05 && (bb.x0 - minL) > span * 0.08;
+    b.lines.forEach(l => {
+      const lb = l.bbox, lc = (lb.x0 + lb.x1) / 2, lw = lb.x1 - lb.x0;
+      let align = 'left', ind = 0;
+      if (single) { align = symm ? 'center' : 'left'; }
+      else if (Math.abs(lc - bc) < bw * 0.05 && lw < bw * 0.94) align = 'center';
+      else if (bb.x1 - lb.x1 < bw * 0.03 && lb.x0 - bb.x0 > bw * 0.3) align = 'right';
+      else ind = lb.x0 - bb.x0 > bw * 0.04 ? lb.x0 - bb.x0 : 0;
+      const gap = prev ? lb.y0 - prev.y1 : 0;
+      const sty = 'text-align:' + align + (ind ? ';margin-left:' + cm(ind) : '') + (gap > mh * 0.8 ? ';margin-top:10px' : '');
+      out += '<p style="' + sty + '">' + lineHTML(l, m, ref) + '</p>';
+      prev = lb;
+    });
+    return out;
+  };
+
+  let html = '', prevBand = null;
+  bands.forEach(band => {
+    const gap = prevBand ? band.y0 - prevBand.y1 : 0, mt = gap > mh * 0.8 ? 'margin-top:12px;' : '';
+    band.blocks.sort((a, b) => a.bbox.x0 - b.bbox.x0);
+    if (band.blocks.length === 1) {
+      const b = band.blocks[0], ml = b.bbox.x0 - minL, mr = maxR - b.bbox.x1;
+      const symm = Math.abs(ml - mr) < span * 0.05 && ml > span * 0.08;
+      const sty = mt + (symm ? '' : (ml > span * 0.03 ? 'margin-left:' + cm(ml) + ';' : '') + (mr > span * 0.03 ? 'margin-right:' + cm(mr) + ';' : ''));
+      html += '<div style="' + sty + '">' + blockHTML(b) + '</div>';
+    } else {
+      let cols = '', cells = '', cursor = minL;
+      band.blocks.forEach((b, k) => {
+        const lead = b.bbox.x0 - cursor;
+        if (lead > span * 0.02) { cols += '<col style="width:' + (lead / span * 100).toFixed(1) + '%">'; cells += '<td></td>'; }
+        const w = (k === band.blocks.length - 1 ? maxR - b.bbox.x0 : b.bbox.x1 - b.bbox.x0);
+        cols += '<col style="width:' + (w / span * 100).toFixed(1) + '%">'; cells += '<td>' + blockHTML(b) + '</td>';
+        cursor = b.bbox.x1;
+      });
+      html += '<table style="' + mt + '"><colgroup>' + cols + '</colgroup><tr>' + cells + '</tr></table>';
+    }
+    prevBand = band;
+  });
+  return html;
+}
+
+async function runOCR() {
+  if (!imgSrc || busy) return;
+  if (typeof Tesseract === 'undefined') { status.textContent = 'Không tải được thư viện OCR. Hãy mở file từ ổ đĩa và kiểm tra Internet.'; return; }
+  busy = true; go.disabled = true; bar.hidden = false; bar.value = 0;
+  status.textContent = 'Đang chuẩn bị (lần đầu cần tải dữ liệu ngôn ngữ, hơi lâu)...';
+  try {
+    const img = await loadImg(imgSrc), cv = makeCanvas(img), m = inkMap(cv);
+    const { data } = await Tesseract.recognize(cv, $('lang').value, {
+      logger: mm => {
+        if (mm.status === 'recognizing text') { bar.value = mm.progress; status.textContent = 'Đang quét: ' + Math.round(mm.progress * 100) + '%'; }
+        else status.textContent = 'Đang tải: ' + mm.status + '...';
+      }
+    });
+    out.innerHTML = buildHTML(data, m) || '<p>' + esc(data.text.trim()) + '</p>';
+    status.textContent = 'Xong. Kiểm tra lại dấu tiếng Việt; dùng B / I / U và nút căn lề để chỉnh nếu cần.';
+  } catch (err) {
+    status.textContent = 'Lỗi: ' + (err.message || err);
+  } finally { busy = false; go.disabled = false; bar.hidden = true; }
+}
+go.addEventListener('click', runOCR);
+$('clear').addEventListener('click', () => {
+  out.innerHTML = ''; imgSrc = null; imgBlob = null; go.disabled = true; status.textContent = '';
+  drop.innerHTML = HINT; drop.focus();
+});
+
+document.querySelectorAll('.tb button').forEach(b => {
+  b.addEventListener('mousedown', e => e.preventDefault());
+  b.addEventListener('click', () => { out.focus(); document.execCommand(b.dataset.cmd); });
+});
+
+$('copy').addEventListener('click', async () => {
+  const html = '<div style="font-family:\'Times New Roman\',serif;font-size:14pt">' + out.innerHTML + '</div>';
+  try {
+    await navigator.clipboard.write([new ClipboardItem({
+      'text/html': new Blob([html], {type:'text/html'}),
+      'text/plain': new Blob([out.innerText], {type:'text/plain'})
+    })]);
+  } catch (e) {
+    const r = document.createRange(); r.selectNodeContents(out);
+    const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.execCommand('copy');
+  }
+  status.textContent = 'Đã sao chép. Dán vào Word bằng Ctrl+V (giữ định dạng nguồn).';
+});
+$('copytxt').addEventListener('click', async () => {
+  await navigator.clipboard.writeText(out.innerText);
+  status.textContent = 'Đã sao chép chữ thuần.';
+});
+$('copyimg').addEventListener('click', async () => {
+  if (!imgBlob) return;
+  try {
+    const c = document.createElement('canvas'), im = new Image();
+    im.src = imgSrc; await im.decode();
+    c.width = im.naturalWidth; c.height = im.naturalHeight; c.getContext('2d').drawImage(im, 0, 0);
+    const png = await new Promise(r => c.toBlob(r, 'image/png'));
+    await navigator.clipboard.write([new ClipboardItem({'image/png': png})]);
+    status.textContent = 'Đã sao chép ảnh gốc, dán vào Word bằng Ctrl+V.';
+  } catch (e) { status.textContent = 'Không sao chép được ảnh: ' + e.message; }
+});
+</script>
+</body>
+</html>
